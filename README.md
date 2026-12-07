@@ -12,7 +12,7 @@ DSH sessions normally live in separate working directories and cannot see each o
 
 **Quick start**
 
-1. `dsh plugin --profile web add github:xiaoshuai-007/dsh-session-hall`, restart DSH, refresh the page.
+1. `dsh plugin --profile web add dsh-session-hall` (or `github:xiaoshuai-007/dsh-session-hall` to install from source), restart DSH, refresh the page.
 2. A `会话大厅` row appears in the sidebar, and a session named `大厅` appears in the default workspace.
 3. Open `大厅` and say what you want, with a target directory and an acceptance check. It creates a task card and wakes the sessions that fit.
 4. Members claim the card, move to the task directory, and submit the result. Progress shows up in the sidebar page and in `会话大厅.md`.
@@ -43,8 +43,10 @@ DSH 里每个会话有自己的工作目录，彼此看不见：你在 A 会话�
 **① 安装**
 
 ```sh
-dsh plugin --profile web add github:xiaoshuai-007/dsh-session-hall
+dsh plugin --profile web add dsh-session-hall
 ```
+
+也可以直接从 GitHub 源码装：`dsh plugin --profile web add github:xiaoshuai-007/dsh-session-hall`。
 
 重启 DSH（新前端模块在启动时加载），再刷新页面。
 
