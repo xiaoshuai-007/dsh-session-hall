@@ -1,0 +1,55 @@
+{
+  "name": "dsh-session-hall",
+  "version": "0.1.0",
+  "description": "Cross-session hall for DeepSeek Harness: sessions meet in one shared workspace, post and claim tasks, then return to their own working directories.",
+  "type": "module",
+  "license": "MIT",
+  "author": "xiaoshuai-007",
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh",
+    "dsh-plugin",
+    "session",
+    "coordination",
+    "task-board",
+    "multi-agent"
+  ],
+  "homepage": "https://github.com/xiaoshuai-007/dsh-session-hall",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaoshuai-007/dsh-session-hall.git"
+  },
+  "bugs": {
+    "url": "https://github.com/xiaoshuai-007/dsh-session-hall/issues"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "icon-180.png",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}

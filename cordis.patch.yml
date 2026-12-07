@@ -1,0 +1,4 @@
+# dsh-session-hall 自注册补丁：安装后自动把插件挂进 profile 的宿主组合。
+- insert:
+    - id: session-hall
+      name: 'dsh-session-hall'
