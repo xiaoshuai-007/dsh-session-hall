@@ -2,6 +2,8 @@
 
 把 DSH 里各自为战的会话聚到同一个公共工作区：一起看任务、分活、交活，做完各回各家。
 
+![会话大厅面板](assets/hall-panel.png)
+
 [English](#english) · [中文](#中文) · MIT
 
 ## English
