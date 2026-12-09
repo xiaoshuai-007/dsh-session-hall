@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-hall",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Cross-session hall for DeepSeek Harness: sessions meet in one shared workspace, post and claim tasks, then return to their own working directories.",
   "type": "module",
   "license": "MIT",

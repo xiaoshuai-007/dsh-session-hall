@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     /** 前端版本号：每改一次这个文件就换一个，宿主日志里能看到加载的是哪一版。 */
-    const CLIENT_VERSION = 'v0.1.0-1'
+    const CLIENT_VERSION = 'v0.1.2-1'
 
     const ZH = {
       title: '会话大厅',
@@ -273,6 +273,9 @@ window.__ModuleLoader__.load({
         return () => { cancel(); window.clearInterval(timer) }
       }, [load, tick])
 
+      // 面板真的挂载了就报一次：用来区分「按钮没点到」和「点了但面板没显示」。
+      React.useEffect(() => { reportClientEvent('hall-panel:mounted') }, [])
+
       const t = props.t
       const data = state.data
       const members = data?.members ?? []
@@ -430,6 +433,197 @@ window.__ModuleLoader__.load({
       }, '界面已重新加载 · ' + clock(new Date().toISOString()))
     }
 
+    /** 电源图标：和「重新加载界面」的转圈箭头区分开。 */
+    function PowerIcon(props) {
+      const size = props.size ?? 16
+      return h('svg', {
+        viewBox: '0 0 24 24', width: size, height: size, fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': true, style: { display: 'block' },
+      },
+      h('path', { d: 'M12 3.6v7.6' }),
+      h('path', { d: 'M7.6 6.5a7.3 7.3 0 1 0 8.8 0' }))
+    }
+
+    /** 重启完成后的那句确认：localStorage 能跨应用重启活下来，sessionStorage 不能。 */
+    const RESTART_KEY = 'dsh-session-hall:restartedAt'
+
+    /** 底栏按钮和对话框是两个组件，用一个小订阅共享同一份状态。 */
+    const restartUi = {
+      state: { open: false, phase: 'idle', message: '' },
+      listeners: new Set(),
+      set(patch) {
+        restartUi.state = { ...restartUi.state, ...patch }
+        for (const listener of restartUi.listeners) {
+          try { listener(restartUi.state) } catch {}
+        }
+      },
+      subscribe(listener) {
+        restartUi.listeners.add(listener)
+        return () => { restartUi.listeners.delete(listener) }
+      },
+    }
+
+    function useRestartUi() {
+      const [state, setState] = React.useState(restartUi.state)
+      React.useEffect(() => restartUi.subscribe(setState), [])
+      return state
+    }
+
+    const overlaySurface = {
+      background: 'var(--dsw-alias-bg-overlay)',
+      border: '1px solid var(--dsw-alias-border-l1)',
+      boxShadow: '0 18px 48px rgba(0, 0, 0, 0.32)',
+      color: 'var(--dsw-alias-label-primary)',
+    }
+
+    function RestartButton(props) {
+      const state = useRestartUi()
+      const busy = state.phase === 'sending' || state.phase === 'waiting'
+      return h(FooterButton, {
+        title: '重启 Harness',
+        wide: props.wide,
+        icon: h(PowerIcon, { size: 16 }),
+        onClick: () => {
+          if (busy) return
+          reportClientEvent('restart-confirm')
+          restartUi.set({ open: true, phase: 'confirm', message: '' })
+        },
+      })
+    }
+
+    function RestartDialog() {
+      const state = useRestartUi()
+
+      // 「正在重启」二十秒还没回来，说明应用没被拉起来：给出提示和日志位置。
+      React.useEffect(() => {
+        if (state.phase !== 'waiting') return undefined
+        const timer = window.setTimeout(() => {
+          if (restartUi.state.phase === 'waiting') restartUi.set({ phase: 'stalled' })
+        }, 20000)
+        return () => window.clearTimeout(timer)
+      }, [state.phase])
+
+      if (!state.open) return null
+
+      const dismiss = () => {
+        if (state.phase === 'sending' || state.phase === 'waiting') return
+        restartUi.set({ open: false, phase: 'idle', message: '' })
+      }
+      const start = () => {
+        restartUi.set({ phase: 'sending', message: '' })
+        reportClientEvent('restart-request')
+        fetch('/api/session-hall/restart', { method: 'POST', cache: 'no-store' })
+          .then(async (response) => {
+            const body = await response.json().catch(() => ({}))
+            // 404 = 当前 Host 里还是旧代码，接口还没注册：需要手动重启一次才能用这个按钮。
+            if (response.status === 404) throw new Error('Host 里还没有这个接口，先手动重启一次 DSH，之后这个按钮就能用了')
+            if (response.ok !== true || body.ok !== true) throw new Error(String(body.error ?? ('HTTP ' + response.status)))
+            try { window.localStorage.setItem(RESTART_KEY, String(Date.now())) } catch {}
+            reportClientEvent('restart-accepted')
+            restartUi.set({ phase: 'waiting', message: String(body.log ?? '') })
+          })
+          .catch((error) => {
+            reportClientEvent('restart-failed')
+            restartUi.set({ phase: 'error', message: String(error?.message ?? error) })
+          })
+      }
+      const action = (label, onClick, primary) => h('button', {
+        key: label,
+        type: 'button',
+        onClick,
+        style: {
+          font: 'inherit', fontSize: 12.5, padding: '7px 14px', borderRadius: 8, cursor: 'pointer',
+          // 主按钮「文字色当底、底色当字」：深浅两个主题都自带对比，
+          // 不依赖品牌色在暗色主题下到底是多亮（0.1.1 就是白底白字）。
+          color: primary === true ? 'var(--dsw-alias-bg-base)' : 'var(--dsw-alias-label-primary)',
+          background: primary === true ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-bg-layer-2)',
+          border: '1px solid ' + (primary === true ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-border-l1)'),
+        },
+      }, label)
+
+      const titles = {
+        confirm: '重启 Harness？',
+        sending: '正在通知 Host…',
+        waiting: '正在重启 Harness…',
+        stalled: '还没回来？',
+        error: '重启没有执行',
+      }
+      const bodies = {
+        confirm: '会关闭并重新打开 DeepSeek Harness（应用和 Host 一起重启）。正在运行的任务——包括当前对话——会被中断，重启后从上次保存的位置继续；插件改动会在重启后生效。',
+        sending: '已经发出请求，正在等 Host 安排重启。',
+        waiting: '窗口会关掉再自动打开，几秒后回来。',
+        stalled: '二十秒还没回来，应用可能没被拉起来。手动打开一次 DeepSeek Harness 即可，重启日志：',
+        error: 'Host 拒绝了这次重启：',
+      }
+      const actions = (() => {
+        if (state.phase === 'confirm') return [action('取消', dismiss, false), action('重启 Harness', start, true)]
+        if (state.phase === 'sending' || state.phase === 'waiting') return []
+        return [action('关闭', dismiss, false)]
+      })()
+
+      return h('div', {
+        role: 'presentation',
+        style: {
+          position: 'fixed', inset: 0, zIndex: 120, display: 'flex', alignItems: 'center', justifyContent: 'center',
+          pointerEvents: 'auto',
+          background: state.phase === 'waiting' || state.phase === 'sending' ? 'rgba(0, 0, 0, 0.52)' : 'rgba(0, 0, 0, 0.44)',
+        },
+        onMouseDown: (event) => { if (event.target === event.currentTarget) dismiss() },
+      }, h('div', {
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': titles[state.phase],
+        style: { ...overlaySurface, width: 404, maxWidth: 'calc(100vw - 48px)', padding: '18px 20px 16px', borderRadius: 12 },
+      },
+      h('div', { style: { fontSize: 14.5, fontWeight: 600, letterSpacing: '0.01em' } }, titles[state.phase]),
+      h('div', {
+        style: {
+          marginTop: 8, fontSize: 12.5, lineHeight: 1.68,
+          color: 'var(--dsw-alias-label-secondary)', whiteSpace: 'pre-wrap',
+        },
+      }, bodies[state.phase]),
+      state.message === '' || (state.phase !== 'stalled' && state.phase !== 'error')
+        ? null
+        : h('div', {
+          style: {
+            marginTop: 8, fontSize: 11.5, lineHeight: 1.5, overflowWrap: 'anywhere',
+            color: 'var(--dsw-alias-label-secondary)', fontFamily: 'var(--dsh-font-family-code, ui-monospace, monospace)',
+          },
+        }, state.message),
+      actions.length === 0
+        ? null
+        : h('div', { style: { marginTop: 16, display: 'flex', gap: 8, justifyContent: 'flex-end' } }, actions)))
+    }
+
+    function RestartToast() {
+      const read = () => {
+        try {
+          const at = Number(window.localStorage.getItem(RESTART_KEY) ?? 0)
+          return at > 0 && Date.now() - at < 5 * 60 * 1000 ? at : 0
+        } catch {
+          return 0
+        }
+      }
+      const [at, setAt] = React.useState(read)
+      React.useEffect(() => {
+        if (at === 0) return undefined
+        try { window.localStorage.removeItem(RESTART_KEY) } catch {}
+        const timer = window.setTimeout(() => setAt(0), 8000)
+        return () => window.clearTimeout(timer)
+      }, [at])
+      if (at === 0) return null
+      return h('div', {
+        role: 'status',
+        style: {
+          position: 'fixed', left: '50%', bottom: 26, transform: 'translateX(-50%)', zIndex: 80, pointerEvents: 'none',
+          padding: '7px 14px', borderRadius: 8, fontSize: 12.5,
+          background: 'var(--dsw-alias-bg-overlay)', border: '1px solid var(--dsw-alias-border-l1)',
+          boxShadow: '0 8px 24px rgba(0, 0, 0, 0.18)', color: 'var(--dsw-alias-label-primary)',
+        },
+      }, 'Harness 已重启 · ' + clock(new Date(at).toISOString()))
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
@@ -464,26 +658,21 @@ window.__ModuleLoader__.load({
           name: 'main', key: 'session-hall',
         }, (props) => h(HallPanel, { ...props, t })))
 
-        // 侧栏底部：打开大厅 + 重载界面。
-        const layout = ctx.get('layout')
-        const openHall = () => {
-          if (layout !== undefined && typeof layout.selectPanel === 'function') layout.selectPanel('session-hall')
-        }
+        // 侧栏底部：重启 Harness + 重载界面。打开大厅只留导航区那一行，
+        // 底部不再重复一个入口（两者同生同灭，多一个入口只会多一处会坏的地方）。
         ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-          name: 'sidebar.footer.action', id: 'session-hall-open', order: 10, label: DEFAULT_LABEL,
-        }, (props) => h(FooterButton, {
-          title: DEFAULT_LABEL, wide: props.wide, icon: h(HallIcon, { size: 16 }), onClick: openHall,
-        })))
+          name: 'sidebar.footer.action', id: 'session-hall-restart', order: 10, label: '重启 Harness',
+        }, (props) => h(RestartButton, { wide: props.wide })))
         ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
           name: 'sidebar.footer.action', id: 'session-hall-reload', order: 20, label: '重新加载界面',
         }, (props) => h(FooterButton, {
           title: '重新加载界面', wide: props.wide, icon: h(ReloadIcon, { size: 16 }), onClick: () => reloadUi('button'),
         })))
 
-        // 重载提示：先显示「正在重新加载…」，刷新后再说一句「界面已重新加载」。
+        // 提示层：重载前后的话、重启对话框、重启完成后的一句确认。
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-          name: 'shell.overlay', id: 'session-hall-reload-toast', order: 50,
-        }, ReloadToast))
+          name: 'shell.overlay', id: 'session-hall-overlays', order: 50,
+        }, () => h(React.Fragment, null, h(ReloadToast), h(RestartToast), h(RestartDialog))))
 
         // Ctrl+R 重载界面：DSH 桌面版目前会在按键到达网页前拦下这个组合，
         // 哪天它放开了这里会自动生效；重载的主路径是侧栏底部的那个按钮。

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session hall",
-    "description": "A shared hall in the DSH default workspace. Every independent session can join, post, and pick work from one task board, then return to its own working directory. A hall icon at the sidebar foot opens a page showing members, responsibilities, tasks, and recent messages. State lives in $DSH_HOME/session-hall (configurable via dataDir or an environment variable). A session is woken only when the hall @-mentions it or assigns it a task."
+    "description": "A shared hall in the DSH default workspace. Every independent session can join, post, and pick work from one task board, then return to its own working directory. A hall row in the sidebar navigation opens a page showing members, responsibilities, tasks, and recent messages; the sidebar foot also carries Restart Harness and Reload UI. State lives in $DSH_HOME/session-hall (configurable via dataDir or an environment variable). A session is woken only when the hall @-mentions it or assigns it a task."
   }
 }

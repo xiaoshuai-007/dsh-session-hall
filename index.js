@@ -10,10 +10,11 @@
  * 公开的 Host 服务与 Node 内置模块完成，因此在任何 profile 安装位置都能加载。
  */
 import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { appendFile, copyFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 
 export const name = 'dsh-session-hall'
 export const inject = ['agents', 'tools', 'workingDirectory', 'sessionQuery', 'webServer']
@@ -49,6 +50,14 @@ const DEFAULTS = {
 
 function now() {
   return new Date().toISOString()
+}
+
+/** 面板走 Connection 的 `/api` 路由时回的是 Fetch 响应。 */
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  })
 }
 
 function safeInt(value) {
@@ -1333,6 +1342,132 @@ export function apply(ctx, config) {
       handler: handleClientEvent,
     }), 'dsh-session-hall: client event route')
   }
+
+  // 侧栏底部的「重启 Harness」。桌面壳把 Host 当子进程跑（stdio 里带 ipc），
+  // 面板和菜单里都没有公开的重启入口——开发版菜单里的「重启应用与 Host」在正式
+  // 版被裁掉了。所以这里自己写一个独立的 PowerShell 助手：先把响应发回去，助手
+  // 再按镜像名结束整个应用进程树（含本 Host 自己），最后重新拉起同一个 exe。
+  // 按镜像名而不是按进程树，是因为助手本身也在树上：taskkill /T 会把它一起杀掉。
+  const RESTART_ROUTE = '/api/session-hall/restart'
+  /** 计划任务名：固定，重复触发时覆盖。脚本跑完会把自己删掉。 */
+  const RESTART_TASK = 'DSHHarnessRestart'
+
+  /** 只有桌面版 Host 才有可重启的应用；dsh web / headless 一律拒绝。 */
+  function desktopRelaunchable() {
+    return process.connected === true
+      && typeof process.send === 'function'
+      && /deepseek harness\.exe$/i.test(process.execPath)
+  }
+
+  /** 重启助手的日志：写在大厅数据目录里，起不来看这里。 */
+  function restartLogFile() {
+    const dir = settings.dataDir !== '' ? resolve(settings.dataDir) : defaultDataDir()
+    return join(dir, 'restart.log')
+  }
+
+  /** PowerShell 单引号字面量。 */
+  function psString(value) {
+    return "'" + String(value).replace(/'/g, "''") + "'"
+  }
+
+  /** 跑一个短命令并收齐输出（schtasks 用）。 */
+  function runTool(file, args) {
+    return new Promise((done) => {
+      const child = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (chunk) => { stdout += chunk })
+      child.stderr.on('data', (chunk) => { stderr += chunk })
+      child.once('error', (error) => done({ code: -1, stdout, stderr: String(error?.message ?? error) }))
+      child.once('exit', (code) => done({ code: code === null ? -1 : code, stdout, stderr }))
+    })
+  }
+
+  /**
+   * 安排一次重启：写一个 PS 助手脚本，交给 Windows 计划任务去跑。
+   *
+   * 为什么不用「Host 直接 spawn 一个 PowerShell」：桌面版所有进程都在同一个
+   * Windows Job 里（实测 `IsProcessInJob` 全部 in-job），Host 被结束的同时它的
+   * 整个进程树——包括那个助手——都会被带走，所以「先杀自己再拉起」永远走不到
+   * 拉起那一步（20:16 那次就是关得掉、起不来）。计划任务由 Task Scheduler 服务
+   * 启动，天然在这个 Job 之外，能活过整轮结束再拉起应用。
+   */
+  async function launchRestartHelper() {
+    const exe = process.execPath
+    const log = restartLogFile()
+    await mkdir(dirname(log), { recursive: true })
+    const image = basename(exe).replace(/\.exe$/i, '')
+    const script = join(tmpdir(), 'dsh-harness-restart-' + Date.now() + '.ps1')
+    const lines = [
+      '$ErrorActionPreference = "SilentlyContinue"',
+      'function Write-RestartLog($text) { "$(Get-Date -Format o)`t$text" | Out-File -FilePath ' + psString(log) + ' -Append -Encoding utf8 }',
+      'Write-RestartLog "helper start pid=$PID"',
+      // 先让面板收到 HTTP 响应，再动手结束应用。
+      'Start-Sleep -Milliseconds 1500',
+      'Get-Process -Name ' + psString(image) + ' | Where-Object { $_.Id -ne $PID } | Stop-Process -Force',
+      'Write-RestartLog "stopped"',
+      // 等旧进程彻底退出，免得新实例撞上单实例锁。
+      '$deadline = (Get-Date).AddSeconds(20)',
+      'while ($null -ne (Get-Process -Name ' + psString(image) + ' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }',
+      'Start-Sleep -Milliseconds 800',
+      'Write-RestartLog "relaunching"',
+      'Start-Process -FilePath ' + psString(exe) + ' -WorkingDirectory ' + psString(dirname(exe)),
+      'Write-RestartLog "relaunched"',
+      'schtasks.exe /delete /f /tn ' + RESTART_TASK + ' | Out-Null',
+    ]
+    await writeFile(script, lines.join('\r\n'), 'utf8')
+    // 计划任务直接跑 powershell.exe 会闪一下黑窗口（console 子系统的进程天生要
+    // 建控制台，-WindowStyle Hidden 只是建完再藏）。改由 wscript.exe 中转：
+    // wscript 是 GUI 子系统，没有控制台窗口，再用 Run(..., 0, False) 把
+    // PowerShell 也以隐藏方式拉起来，整条链一次窗口都不会出现。
+    const launcher = join(tmpdir(), 'dsh-harness-restart-' + Date.now() + '.vbs')
+    const vbs = [
+      'Set sh = CreateObject("WScript.Shell")',
+      'sh.Run "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""' + script + '""", 0, False',
+    ].join('\r\n')
+    const plainAscii = (value) => !/[^\x00-\x7F]/.test(value)
+    const useLauncher = plainAscii(launcher) && plainAscii(script) && plainAscii(exe)
+    if (useLauncher) await writeFile(launcher, vbs, 'utf8')
+    const command = useLauncher
+      ? 'wscript.exe "' + launcher + '"'
+      : 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + script + '"'
+    const created = await runTool('schtasks.exe', [
+      '/create', '/f', '/tn', RESTART_TASK, '/tr', command, '/sc', 'once', '/st', '00:00', '/rl', 'limited',
+    ])
+    await appendFile(log, now() + '\tschtasks create exit=' + String(created.code) + ' launcher=' + (useLauncher ? 'wscript' : 'powershell') + '\n', 'utf8')
+    if (created.code !== 0) {
+      throw new Error('创建重启计划任务失败：' + (created.stdout + created.stderr).trim().slice(0, 160))
+    }
+    const started = await runTool('schtasks.exe', ['/run', '/tn', RESTART_TASK])
+    await appendFile(log, now() + '\tschtasks run exit=' + String(started.code) + '\n', 'utf8')
+    if (started.code !== 0) {
+      throw new Error('启动重启计划任务失败：' + (started.stdout + started.stderr).trim().slice(0, 160))
+    }
+    return { exe, image, log, script, launcher: useLauncher ? launcher : '', task: RESTART_TASK }
+  }
+
+  ctx.inject(['connection'], (scope) => {
+    const connection = scope.get('connection')
+    if (connection === undefined) return
+    scope.effect(() => connection.fetch.register({
+      path: RESTART_ROUTE,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      async fetch() {
+        if (!desktopRelaunchable()) {
+          return jsonResponse({ ok: false, error: '当前 Host 不是桌面版（没有可重启的应用）' })
+        }
+        try {
+          const facts = await launchRestartHelper()
+          ctx.logger?.info?.('会话大厅：已安排重启 Harness，日志 ' + facts.log)
+          return jsonResponse({ ok: true, at: now(), ...facts })
+        } catch (error) {
+          ctx.logger?.warn?.('会话大厅：安排重启失败：' + String(error?.message ?? error))
+          return jsonResponse({ ok: false, error: String(error?.message ?? error) })
+        }
+      },
+    }), 'dsh-session-hall: restart route')
+  })
 
   // 看得见的大厅：独立端口上的只读页面 + 状态 JSON。
   // DSH 右侧栏浏览器会拒绝访问应用自身端口（isApplicationHost 按端口判断），
